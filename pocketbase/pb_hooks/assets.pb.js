@@ -60,13 +60,9 @@ routerAdd("POST", "/api/orbat/assets/starting-supply", (e) => {
 }, $apis.requireAuth("users"));
 
 // asset images: keep a plain copy in pocketbase/asset_images, and put it back
-// on start-up if the database lost it (same idea as squad logos)
+// after a start (lib/gate.js) if the database lost it, same as squad logos
 onRecordUpdate((e) => {
   const before = e.record.original();
   e.next();
   require(`${__hooks}/lib/assets.js`).syncImage(e.app, e.record, before);
 }, "asset_types");
-onBootstrap((e) => {
-  e.next();
-  require(`${__hooks}/lib/assets.js`).restoreImages(e.app);
-});

@@ -29,9 +29,13 @@ function fieldFor(label) {
   return "";
 }
 
-// RANK-1234 "Name": rank optional, any quote style
-const FULL_NAME = /(?:\b[A-Za-z]{1,8}\.?\s*[-–]?\s*)?\b\d{4}\b\s*["“”'‘’]\s*[^"“”'‘’\n,]{1,40}?\s*["“”'‘’]/g;
-const QUOTES = /["“”'‘’]/;
+// RANK-1234 "Name": rank optional, any quote style. An apostrophe inside the
+// name (CPL-7567 "O'Brien") isn't a closing quote.
+const DOUBLE = /["“”]\s*([^"“”\n,]{1,40}?)\s*["“”]/;
+const SINGLE = /['‘’]\s*((?:[^"“”'‘’\n,]|['’](?=[A-Za-z\u00C0-\u024F])){1,40}?)\s*['‘’](?![A-Za-z\u00C0-\u024F])/;
+const FULL_NAME = new RegExp("(?:\\b[A-Za-z]{1,8}\\.?\\s*[-–]?\\s*)?\\b\\d{4}\\b\\s*(?:" + DOUBLE.source + "|" + SINGLE.source + ")", "g");
+// a single quote only opens a name at the start or after something that isn't a letter
+const SINGLE_START = new RegExp("(?:^|[^A-Za-z\\u00C0-\\u024F])" + SINGLE.source);
 
 // The parts that identify someone: the four-digit number and the name in
 // quotes (or the words after the number). Rank is ignored.
@@ -41,12 +45,12 @@ const QUOTES = /["“”'‘’]/;
 function identity(text) {
   const t = String(text || "").trim();
   const num = t.match(/(?:^|[^0-9])(\d{4})(?![0-9])/);
-  const quoted = t.match(/["“”'‘’]\s*([^"“”'‘’]+?)\s*["“”'‘’]/);
+  const quoted = t.match(DOUBLE) || t.match(SINGLE_START);
   let name = "";
   if (quoted) name = quoted[1];
   else if (num) name = t.slice(t.indexOf(num[1]) + 4).replace(/^[\s\-–|:.]+/, "");
   else name = t;
-  name = name.replace(/[^A-Za-z0-9\u00C0-\u024F' \-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  name = name.replace(/[‘’]/g, "'").replace(/[^A-Za-z0-9\u00C0-\u024F' \-]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   return { number: num ? num[1] : "", name };
 }
 

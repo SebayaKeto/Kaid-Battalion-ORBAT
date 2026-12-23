@@ -1,9 +1,9 @@
 const ACCESS = [
   ["is_full", "Full site access", "Everything, including settings and Discord access mapping"],
   ["can_points", "Points & approvals", "Approve or deny attendance points, and award the qualification or certification a training log gives"],
-  ["can_promotions", "Promotions", "Promote members and edit service records"],
+  ["can_promotions", "Promotions", "See the Members page: who has an account, and their access"],
   ["can_transfers", "Transfers", "Move members between platoons and billets"],
-  ["can_recruitment", "Recruitment", "Process new recruits, and add or revoke qualifications and certifications on trooper profiles"],
+  ["can_recruitment", "Recruitment", "Register troopers, change their rank and details, and add or revoke qualifications and certifications on trooper profiles"],
   ["can_assets", "Asset tracking", "Log and retract asset gains and losses, submit new asset types, manage starting supply"],
   ["can_approve_assets", "Approve asset types", "Approve or deny new asset types submitted for the Assets page"],
   ["can_manage_logs", "Edit & retract logs", "Reopen a reviewed log to edit it, or retract a log and the points it gave"],
@@ -44,7 +44,7 @@ export default function Home({ me }) {
       <section className="panel holo" aria-labelledby="next-title">
         <h2 id="next-title" className="h2" style={{ marginBottom: 8 }}>CONSOLE STATUS</h2>
         <p style={{ margin: 0, lineHeight: 1.5 }}>
-          Sign-in, access control and points tracking are live. Training logs posted in Discord go to Approvals, and each approved attendee gets 1 point. The ORBAT, service records and asset pages are next.
+          Sign-in, access control and points tracking are live. Training logs posted in Discord go to Approvals, and each approved attendee gets 1 point. The ORBAT, trooper profiles, assets and the Codex are live too.
         </p>
       </section>
     </>

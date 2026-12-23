@@ -2,7 +2,7 @@ import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useM
 import logo from "../assets/41st_logo.png";
 import DEFAULT_DATA from "../codex/codex-data.json";
 import SPINS from "../codex/spins.json";
-import { Rich, plain, ImgCtx } from "../codex/richtext.jsx";
+import { Rich, plain, isLocal, ImgCtx } from "../codex/richtext.jsx";
 import { Blocks, blocksText } from "../codex/blocks.jsx";
 import { loadCodex } from "../codex/api.js";
 import "../codex/codex.css";
@@ -19,7 +19,7 @@ const IMAGES = Object.fromEntries(
     .map(([path, url]) => [path.split("/").pop(), url])
 );
 // a picture that ships with the site (by file name) or one uploaded in the editor (by address)
-const pic = (name) => (name ? IMAGES[name] || (/^(\/|https?:)/.test(name) ? name : undefined) : undefined);
+const pic = (name) => (name ? IMAGES[name] || (/^(\/|https?:)/.test(name) && isLocal(name) ? name : undefined) : undefined);
 
 export const CODEX_PAGES = [
   { key: "points", code: "PTS", label: "Points", blurb: "How points are earned, what counts, and the milestones they unlock.", heading: DEFAULT_DATA.points.title, intro: "" },

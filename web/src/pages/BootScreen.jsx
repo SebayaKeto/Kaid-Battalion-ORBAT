@@ -41,7 +41,7 @@ export default function BootScreen({ notice, onSignedIn, onBack }) {
       onSignedIn();
     } catch (err) {
       setError(err.status === 400 && !err.response?.message?.includes("Discord")
-        ? "Wrong username or password."
+        ? "Wrong username or password. If you haven't chosen one yet, or it was reset, sign in with Discord."
         : errorMessage(err));
     } finally {
       setBusy("");
@@ -136,6 +136,9 @@ export default function BootScreen({ notice, onSignedIn, onBack }) {
             </button>
             <p className="mono" style={{ margin: 0, fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
               First time here? Sign in with Discord, then choose a username and password. If your connection changes, you'll be asked for your password again.
+            </p>
+            <p className="mono" style={{ margin: 0, fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
+              Privacy: signing in stores your Discord ID, name and roles. Each sign-in is logged with your IP address and browser to keep accounts safe, seen only by Unit Leaders and the site's host, and deleted after a set time (90 days unless changed). Ask a Unit Leader to see or remove your data.
             </p>
           </section>
         )}

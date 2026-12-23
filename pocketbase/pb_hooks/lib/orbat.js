@@ -107,7 +107,53 @@ function sameNetwork(a, b, mode) {
   if (a.indexOf(":") === -1 && b.indexOf(":") === -1) {
     return a.split(".").slice(0, 3).join(".") === b.split(".").slice(0, 3).join(".");
   }
-  return a.split(":").slice(0, 4).join(":") === b.split(":").slice(0, 4).join(":");
+  return network(a) === network(b);
+}
+
+// One home connection: the address itself for IPv4. With IPv6 a home gets
+// billions of addresses that all start the same, so only that start (/64) counts.
+function network(ip) {
+  const v = String(ip || "").toLowerCase().replace(/%.*$/, "").replace(/^::ffff:(?=\d+\.)/, "");
+  if (v.indexOf(":") === -1) return v;
+  const [head, tail] = v.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  while (tail !== undefined && left.length + right.length < 8) left.push("0");
+  return left.concat(right).slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+// Password guessing. PocketBase limits tries per address, but someone with many
+// addresses gets round that. So wrong passwords are also counted per connection
+// and per username. Counted before the password is checked, and taken off again
+// when it was right, so many tries at the same moment don't slip through.
+const GUESSES_CONNECTION = 10, GUESSES_CONNECTION_MS = 15 * 60000;
+const GUESSES_USERNAME = 60, GUESSES_USERNAME_MS = 60 * 60000;
+
+function countGuess(what, ms) {
+  const key = `orbatGuess:${(Math.floor(Date.now() / ms) + 1) * ms}:${what}`; // the time is when it stops counting
+  let n = 0;
+  $app.store().setFunc(key, (old) => { n = (Number(old) || 0) + 1; return n; });
+  return { key, n };
+}
+function startGuess(username, ip, user) {
+  const tooMany = () => { throw new TooManyRequestsError("Too many wrong passwords. Wait 15 minutes, or sign in with Discord."); };
+  const from = network(ip);
+  const a = countGuess("from " + from, GUESSES_CONNECTION_MS);
+  if (a.n > GUESSES_CONNECTION) tooMany();
+  if (!validUsername(username)) return [a.key];
+  const b = countGuess("user " + username, GUESSES_USERNAME_MS);
+  // whoever is guessing can't lock someone out of the connection they last signed in from
+  if (b.n > GUESSES_USERNAME && !(user && from && network(user.getString("session_ip")) === from)) tooMany();
+  return [a.key, b.key];
+}
+function forgetGuess(keys) {
+  keys.forEach((k) => $app.store().setFunc(k, (old) => Math.max(0, (Number(old) || 0) - 1)));
+}
+function forgetOldGuesses() {
+  const store = $app.store();
+  Object.keys(store.getAll()).forEach((k) => {
+    if (k.indexOf("orbatGuess:") === 0 && Number(k.split(":")[1]) < Date.now()) store.remove(k);
+  });
 }
 
 function log(app, entry) {
@@ -241,6 +287,27 @@ function requireBot(e) {
   if (!$security.equal(sent, secret)) throw new UnauthorizedError("Bad bot secret.");
 }
 
+// "192.168.1.20:51000" / "[::1]:51000" -> the address without the port
+function hostOf(remoteAddr) {
+  const a = String(remoteAddr || "");
+  const i = a.lastIndexOf(":");
+  return (i > -1 ? a.slice(0, i) : a).replace(/^\[|\]$/g, "").replace(/^::ffff:/i, "");
+}
+
+// Visitors can write any X-Forwarded-For they like. It's only believed from a
+// tunnel or web server on this PC (ngrok, nginx), or one whose address is in
+// ORBAT_TRUSTED_PROXIES. From anyone else it's thrown away, so the address used
+// for sign-in limits, sessions and the Security Log is the real one.
+function mayForward(remoteAddr) {
+  const host = hostOf(remoteAddr);
+  if (host === "::1" || host.indexOf("127.") === 0) return true;
+  return String($os.getenv("ORBAT_TRUSTED_PROXIES") || "").split(",").map((x) => x.trim()).filter(Boolean).indexOf(host) !== -1;
+}
+function dropForgedAddress(e) {
+  if (mayForward(e.request.remoteAddr)) return;
+  ["X-Forwarded-For", "X-Real-IP", "Forwarded"].forEach((h) => e.request.header.del(h));
+}
+
 function userAgent(e) {
   try { return e.request.header.get("User-Agent") || ""; } catch (_) { return ""; }
 }
@@ -272,4 +339,4 @@ function passwordProblem(pw, confirm) {
   return "";
 }
 
-module.exports = { securityLogDays, securityLogCutoff, pruneSecurityLog, PERMS, NOT_STAFF, permsFor, isStaff, config, requireBot, fetchGuildMember, fetchAllGuildMembers, syncAll, applyRoles, clearRoles, sameNetwork, log, userAgent, summary, validUsername, passwordProblem };
+module.exports = { network, startGuess, forgetGuess, forgetOldGuesses, mayForward, dropForgedAddress, securityLogDays, securityLogCutoff, pruneSecurityLog, PERMS, NOT_STAFF, permsFor, isStaff, config, requireBot, fetchGuildMember, fetchAllGuildMembers, syncAll, applyRoles, clearRoles, sameNetwork, log, userAgent, summary, validUsername, passwordProblem };

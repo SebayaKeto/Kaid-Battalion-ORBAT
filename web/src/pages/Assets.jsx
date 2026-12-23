@@ -173,7 +173,8 @@ function Overview({ data, calc, onUnit }) {
   };
 
   const csv = () => {
-    const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    // a name starting with = + - @ would run as a formula in Excel
+    const q = (v) => `"${String(v).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""')}"`;
     const lines = [["Asset", "Category", ...data.units.map((u) => u.name), "Total"].map(q).join(",")];
     calc.types.filter(shown).forEach((t) => {
       const ns = data.units.map((u) => calc.held[u.key + "|" + t.id] || 0);

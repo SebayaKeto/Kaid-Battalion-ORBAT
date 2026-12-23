@@ -8,7 +8,7 @@ routerAdd("POST", "/api/orbat/events/{id}/review", (e) => {
   if (!e.auth.getBool("can_points") && !e.auth.getBool("is_full")) throw new ForbiddenError("Points access needed.");
   const pts = require(`${__hooks}/lib/points.js`);
   const body = e.requestInfo().body || {};
-  const r = pts.reviewEvent(e.app, e.request.pathValue("id"), String(body.decision || ""), body.note, e.auth, body.award);
+  const r = pts.reviewEvent(e.app, e.request.pathValue("id"), String(body.decision || ""), body.note, e.auth, body.award, body.seenText);
   return e.json(200, { ok: true, points: r.points, awarded: r.awarded, promoted: r.promoted });
 }, $apis.requireAuth("users"));
 
@@ -133,9 +133,10 @@ onRecordUpdateRequest((e) => {
 onRecordDeleteRequest((e) => {
   const ev = e.app.findRecordById("events", e.record.getString("event"));
   const text = require(`${__hooks}/lib/audit.js`).attendeeText(e.app, e.record);
+  const member = e.record.getString("member");
   e.next();
   const pts = require(`${__hooks}/lib/points.js`);
-  require(`${__hooks}/lib/audit.js`).write(e.app, { event: ev, action: "attendee_removed", actor: e.auth, actorName: pts.actorLabel(e.auth), detail: text });
+  require(`${__hooks}/lib/audit.js`).write(e.app, { event: ev, member, action: "attendee_removed", actor: e.auth, actorName: pts.actorLabel(e.auth), detail: text });
 }, "attendance");
 
 // ── bot routes (shared secret, no user login) ─────────────────────────────
@@ -215,11 +216,12 @@ routerAdd("POST", "/api/orbatbot/directory", (e) => {
   return e.json(200, { saved });
 });
 
-// Reviewed Discord events the bot hasn't reacted to yet. Denials carry what
-// the bot needs to open a thread: who logged it, who denied it, and why.
+// Discord logs whose status changed since the bot last set its reaction
+// (reviewed, retracted, or reopened as pending). Denials carry what the bot
+// needs to open a thread: who logged it, who denied it, and why.
 routerAdd("GET", "/api/orbatbot/reviewed", (e) => {
   require(`${__hooks}/lib/orbat.js`).requireBot(e);
-  const rows = e.app.findRecordsByFilter("events", "source = 'discord' && status != 'pending' && bot_notified = false", "updated", 50, 0);
+  const rows = e.app.findRecordsByFilter("events", "source = 'discord' && bot_notified = false", "updated", 50, 0);
   return e.json(200, rows.map((r) => {
     const item = { id: r.id, messageId: r.getString("discord_message_id"), channelId: r.getString("discord_channel_id"), status: r.getString("status") };
     if (item.status === "denied") {
@@ -237,15 +239,31 @@ routerAdd("GET", "/api/orbatbot/reviewed", (e) => {
 
 routerAdd("POST", "/api/orbatbot/notified", (e) => {
   require(`${__hooks}/lib/orbat.js`).requireBot(e);
-  const ids = (e.requestInfo().body || {}).ids;
+  const body = e.requestInfo().body || {};
+  const ids = body.ids;
+  const seen = body.seen || {};
   (Array.isArray(ids) ? ids : []).slice(0, 50).forEach((id) => {
     try {
       const r = e.app.findRecordById("events", String(id));
+      // reviewed or reopened again since the bot asked: leave it for the next sync
+      if (seen[id] && String(seen[id]) !== r.getString("status")) return;
       r.set("bot_notified", true);
       e.app.save(r);
     } catch (_) {}
   });
   return e.json(200, { ok: true });
+});
+
+// Pending logs, so the bot can check their posts still say the same thing
+// (edits and deletions made while it was offline never reach it otherwise).
+// Logs a Unit Leader reopened are left out: they're being corrected by hand,
+// and a post deleted after the first review mustn't withdraw them.
+routerAdd("GET", "/api/orbatbot/pending", (e) => {
+  require(`${__hooks}/lib/orbat.js`).requireBot(e);
+  const rows = e.app.findRecordsByFilter("events", "source = 'discord' && status = 'pending'", "created", 200, 0).filter((r) => {
+    try { e.app.findFirstRecordByFilter("audit_log", "event = {:e} && action = 'reopened_for_edit'", { e: r.id }); return false; } catch (_) { return true; }
+  });
+  return e.json(200, rows.map((r) => ({ messageId: r.getString("discord_message_id"), channelId: r.getString("discord_channel_id") })));
 });
 
 // Audit entries waiting to go to the Discord audit channel, oldest first.

@@ -7,7 +7,7 @@ import { TextStyle, Color, FontSize } from "@tiptap/extension-text-style";
 import Highlight from "@tiptap/extension-highlight";
 import { TableKit } from "@tiptap/extension-table";
 import { uploadImage } from "./api.js";
-import { Rich, plain, toHtml } from "./richtext.jsx";
+import { Rich, plain, toHtml, dropRemoteImages } from "./richtext.jsx";
 
 // an image that can be dragged to resize and set to sit left, centre or right
 const CodexImage = Image.extend({
@@ -89,6 +89,11 @@ export function RichEditor({ value, onChange, placeholder = "Write here…", min
     content: toHtml(value),
     editorProps: {
       attributes: { class: "cx-rich rx-area", "aria-label": label || "Text", "data-placeholder": placeholder },
+      transformPastedHTML: (html) => {
+        const r = dropRemoteImages(html);
+        if (r.dropped) setBusy("Pictures from other sites aren't pasted along. Save the picture, then add it with 🖼.");
+        return r.html;
+      },
       handlePaste: (view, event) => {
         const files = event.clipboardData?.files;
         if (files && files.length && [...files].some((f) => /^image\//.test(f.type))) { insertFiles(files); return true; }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { pb, errorMessage } from "../pb.js";
 import { loadCatalog } from "./Troopers.jsx";
 
@@ -157,9 +157,14 @@ export default function Approvals({ me, onCountChange }) {
   );
 }
 
+const detailsOf = (ev) => ({ type: ev.type, title: ev.title, date: day(ev.event_date), host: ev.host_platoon });
+
 function EventReview({ ev, me, members, onMembersChanged, onSaved, onDone }) {
-  const [details, setDetails] = useState({ type: ev.type, title: ev.title, date: day(ev.event_date), host: ev.host_platoon });
+  const saved = detailsOf(ev);
+  const [details, setDetails] = useState(saved);
   const [rows, setRows] = useState([]);
+  const [rowsFor, setRowsFor] = useState(null); // the version of the post the rows belong to
+  const [postEdited, setPostEdited] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -167,19 +172,38 @@ function EventReview({ ev, me, members, onMembersChanged, onSaved, onDone }) {
   const byName = useMemo(() => Object.fromEntries(members.map((m) => [m.display_name.toLowerCase(), m])), [members]);
   const byId = useMemo(() => Object.fromEntries(members.map((m) => [m.id, m])), [members]);
 
-  const loadRows = async () => {
-    try { setRows(await pb.collection("attendance").getFullList({ filter: pb.filter("event = {:e}", { e: ev.id }), sort: "created" })); }
-    catch (err) { setError(errorMessage(err)); }
-  };
-  useEffect(() => { loadRows(); }, [ev.id]);
+  // an edited Discord post is read again by the server, which replaces the names
+  const rowsReady = rowsFor === ev.raw_text;
+  const firstText = useRef(ev.raw_text);
+  useEffect(() => {
+    let live = true;
+    if (ev.raw_text !== firstText.current) { firstText.current = ev.raw_text; setPostEdited(true); setTicked(null); }
+    pb.collection("attendance").getFullList({ filter: pb.filter("event = {:e}", { e: ev.id }), sort: "created" })
+      .then((r) => { if (live) { setRows(r); setRowsFor(ev.raw_text); } })
+      .catch((err) => live && setError(errorMessage(err)));
+    return () => { live = false; };
+  }, [ev.id, ev.raw_text]);
 
-  const dirty = details.type !== ev.type || details.title !== ev.title || details.date !== day(ev.event_date) || details.host !== ev.host_platoon;
+  // details changed elsewhere: take the new ones, keeping anything typed here
+  const lastSaved = useRef(saved);
+  useEffect(() => {
+    const was = lastSaved.current;
+    lastSaved.current = saved;
+    setDetails((d) => Object.fromEntries(Object.keys(d).map((k) => [k, d[k] === was[k] ? saved[k] : d[k]])));
+  }, [saved.type, saved.title, saved.date, saved.host]);
+
+  const changed = Object.keys(details).filter((k) => details[k] !== saved[k]);
+  const dirty = changed.length > 0;
+  // only what was changed here is sent; returns whether it was saved
   const saveDetails = async () => {
     setError("");
+    const all = { type: details.type, title: details.title, host_platoon: details.host, event_date: `${details.date} 12:00:00.000Z` };
+    const field = { type: "type", title: "title", host: "host_platoon", date: "event_date" };
     try {
-      await pb.collection("events").update(ev.id, { type: details.type, title: details.title, host_platoon: details.host, event_date: `${details.date} 12:00:00.000Z` });
+      await pb.collection("events").update(ev.id, Object.fromEntries(changed.map((k) => [field[k], all[field[k]]])));
       onSaved();
-    } catch (err) { setError(errorMessage(err)); }
+      return true;
+    } catch (err) { setError(errorMessage(err)); return false; }
   };
 
   const confirmDate = async () => {
@@ -231,7 +255,7 @@ function EventReview({ ev, me, members, onMembersChanged, onSaved, onDone }) {
     pb.send(`/api/orbat/awards/catalog?text=${encodeURIComponent(text)}`, { method: "GET" })
       .then((c) => setAward(c.match ? `${c.match.kind}:${c.match.key}:${c.match.level}` : ""))
       .catch(() => setAward(""));
-  }, [ev.id]);
+  }, [ev.id, ev.raw_text]);
   const [ticked, setTicked] = useState(null); // null = trainees on the log
   const people = [];
   rows.forEach((r) => { if (r.member && !people.some((x) => x.member === r.member)) people.push(r); });
@@ -260,17 +284,18 @@ function EventReview({ ev, me, members, onMembersChanged, onSaved, onDone }) {
   const review = async (decision) => {
     if (decision === "deny" && note.trim().length < 3) { setError("Write the reason for denying it first. The bot posts it in Discord for the person who logged it."); return; }
     if (decision === "deny" && !window.confirm(`Deny this event? Nobody gets points for it${ev.source === "discord" ? ", and the bot will tell the person who logged it why, in a Discord thread" : ""}.`)) return;
-    if (dirty) await saveDetails();
     setBusy(true);
+    // approving with details that didn't save would use the old ones
+    if (dirty && !(await saveDetails())) { setBusy(false); return; }
     setError("");
     try {
-      const r = await pb.send(`/api/orbat/events/${ev.id}/review`, { method: "POST", body: { decision, note, award: decision === "approve" ? awardBody : null } });
+      const r = await pb.send(`/api/orbat/events/${ev.id}/review`, { method: "POST", body: { decision, note, award: decision === "approve" ? awardBody : null, seenText: ev.raw_text } });
       onDone(decision === "approve"
         ? `Approved: ${r.points} point${r.points === 1 ? "" : "s"} awarded for ${eventTitle(ev)}.`
           + (r.awarded?.length ? ` ${awardName} added to ${r.awarded.join(", ")}.` : "")
           + (r.promoted?.length ? ` Promoted to CT: ${r.promoted.join(", ")}.` : "")
         : `Denied: ${eventTitle(ev)}.`);
-    } catch (err) { setError(errorMessage(err)); setBusy(false); }
+    } catch (err) { setError(errorMessage(err)); setBusy(false); onSaved(); }
   };
 
   // Unit Leader: drop a log without denying it (no Discord thread); it stays on record
@@ -295,6 +320,12 @@ function EventReview({ ev, me, members, onMembersChanged, onSaved, onDone }) {
       </div>
 
       {(ev.parse_notes || []).map((n, i) => <p key={i} className="notice notice-warn" style={{ margin: 0 }}>{n}</p>)}
+      {postEdited && (
+        <div className="notice notice-warn row" role="status" style={{ margin: 0, justifyContent: "space-between" }}>
+          <span>The Discord post was edited while you had this open. The names and details below are from the new version.</span>
+          <button type="button" className="btn btn-sm" onClick={() => setPostEdited(false)}>DISMISS</button>
+        </div>
+      )}
       {error && <p className="notice notice-error" role="alert" style={{ margin: 0 }}>{error}</p>}
 
       <div className="row" style={{ alignItems: "flex-end" }}>
@@ -411,7 +442,7 @@ function EventReview({ ev, me, members, onMembersChanged, onSaved, onDone }) {
         </label>
         {me.perms.can_manage_logs && <button type="button" className="btn btn-danger" disabled={busy} onClick={retract} title="Unit Leader: remove it from the queue without denying it. Kept on record as retracted.">RETRACT</button>}
         <button type="button" className="btn" disabled={busy} onClick={() => review("deny")}>DENY</button>
-        <button type="button" className="btn btn-primary" disabled={busy || missing.length > 0 || (ev.date_needs_check && !dirty)} onClick={() => review("approve")}
+        <button type="button" className="btn btn-primary" disabled={busy || !rowsReady || missing.length > 0 || (ev.date_needs_check && !dirty)} onClick={() => review("approve")}
           title={missing.length ? "Pick a roster member for everyone ticked" : ev.date_needs_check ? "Confirm the date first" : undefined}>
           APPROVE · {awarded} POINT{awarded === 1 ? "" : "S"}{awardBody ? ` + ${awardName.split(" (")[0].toUpperCase()}` : ""}
         </button>

@@ -76,7 +76,7 @@ export default function RoleMap({ onChanged }) {
       <section className="panel admin-zone" aria-labelledby="map-title">
         <h2 id="map-title" className="h2" style={{ marginBottom: 6 }}>ROLE MAPPING</h2>
         <p className="mono" style={{ margin: "0 0 12px", fontSize: 12, color: "var(--text-dim)" }}>
-          Members get every permission from every mapped role they hold. The highest-priority role names their access level. Anyone in the 41st Discord without a mapped role gets read-only Member access.
+          Members get every permission from every mapped role they hold. The highest-priority role names their access level. Anyone without a mapped role can view the site but not sign in. PROMOTIONS opens the Members page (accounts and their access); changing a trooper's rank or details needs RECRUITMENT.
         </p>
         <div className="table-wrap">
           <table className="data" style={{ minWidth: 760 }}>

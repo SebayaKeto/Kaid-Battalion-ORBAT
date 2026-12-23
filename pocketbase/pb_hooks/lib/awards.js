@@ -345,8 +345,8 @@ function profile(app, id, auth) {
   const today = new Date().toISOString().slice(0, 10);
   const week = camp.monday(today);
   const range = camp.range(app, "");
-  const board = pts.leaderboard(app, week, range.from, range.to).filter((x) => x.registered);
-  const me = board.filter((x) => x.id === m.id)[0] || { total: 0, recent: 0, allTime: 0 };
+  const board = pts.campaignTotals(app, range.from, range.to);
+  const me = { total: (board.filter((x) => x.id === m.id)[0] || { total: 0 }).total, recent: 0, allTime: 0 };
   const place = board.filter((x) => x.total > me.total).length + 1;
   const ledger = app.findRecordsByFilter("points", "member = {:m}", "-earned_at", 0, 0, { m: m.id });
   const kinds = { billeted: 0, fill_in: 0, training: 0, adjustment: 0 };
@@ -355,8 +355,10 @@ function profile(app, id, auth) {
   ledger.forEach((p) => {
     const k = p.getString("kind");
     if (kinds[k] !== undefined) kinds[k] += p.getInt("amount");
+    me.allTime += p.getInt("amount");
     if (p.getBool("carried_over")) return;
     const on = (p.getString("earned_at") || p.getString("created")).slice(0, 10);
+    if (on >= week) me.recent += p.getInt("amount");
     for (let i = 0; i < 8; i++) if (on >= starts[i] && on < camp.addDays(starts[i], 7)) weeks[i] += p.getInt("amount");
   });
   const attended = [];

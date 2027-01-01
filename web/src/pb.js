@@ -26,7 +26,10 @@ pb.afterSend = function (response, data) {
 export function errorMessage(err, fallback = "Something went wrong. Try again.") {
   if (!err) return fallback;
   if (err.status === 0) return "Can't reach the server. Is PocketBase running?";
-  if (err.status === 429) return "Too many attempts. Wait a minute and try again.";
+  if (err.status === 429) {
+    const said = err.response && err.response.message;
+    return said && !/^too many requests/i.test(said) ? said : "Too many attempts. Wait a minute and try again.";
+  }
   const fieldErrors = err.response && err.response.data;
   if (fieldErrors && typeof fieldErrors === "object") {
     const first = Object.values(fieldErrors).find((v) => v && v.message && v.code !== "validation_invalid_value");

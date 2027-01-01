@@ -196,6 +196,13 @@ export function RosterList({ me }) {
   );
 }
 
+// the platoon that comes with a slot; Ranger slots leave a trooper's platoon alone
+function slotPlatoon(layout, slot) {
+  const sec = layout.sections.find((s) => s.id === slot.section);
+  const unit = sec && layout.units.find((u) => u.id === sec.unit);
+  return unit && ["line", "special", "command"].includes(unit.kind) ? unit.platoon : "";
+}
+
 export function TrooperForm({ mode, member, onCancel, onDone }) {
   const editing = mode === "edit";
   const start = member
@@ -212,19 +219,21 @@ export function TrooperForm({ mode, member, onCancel, onDone }) {
     discordId: member?.discord_id || "", discordName: member?.discord_id ? member.display_name : "",
     steamId: member?.steam_id || "",
     startingPoints: 0, pointsReason: "", countInTotals: true,
-    slotId: "",
+    // left out when editing until the slots load, so saving early keeps their slot
+    slotId: editing ? undefined : "",
   });
   // vacant slots, for the billet dropdown when registering
   const [layout, setLayout] = useState(null);
+  const [layoutFailed, setLayoutFailed] = useState(false);
   useEffect(() => {
     pb.send("/api/orbat/public/orbat", { method: "GET" }).then((l) => {
       setLayout(l);
       // editing: start on their current slot, or their typed billet
       if (editing) {
         const cur = l.slots.find((sl) => sl.member === member.id);
-        setV((x) => ({ ...x, slotId: cur ? cur.id : member.billet ? "other" : "" }));
+        setV((x) => ({ ...x, slotId: cur ? cur.id : x.billet ? "other" : "" }));
       }
-    }).catch(() => setLayout(null));
+    }).catch(() => setLayoutFailed(true));
   }, []);
   const current = editing && layout ? layout.slots.find((sl) => sl.member === member.id) : null;
   const where = (sl) => {
@@ -232,6 +241,20 @@ export function TrooperForm({ mode, member, onCancel, onDone }) {
     const unit = sec && layout.units.find((u) => u.id === sec.unit);
     return [unit?.name, sec?.name, slotName(sl)].filter(Boolean).join(" · ");
   };
+  const currentPlatoon = current ? slotPlatoon(layout, current) : "";
+  // a new unit means leaving a slot in the old one
+  const pickUnit = (platoon) => setV((x) => {
+    if (!editing) return { ...x, platoon, slotId: "", billet: "" };
+    if (!layout || x.slotId === "other") return { ...x, platoon };
+    if (current && currentPlatoon === platoon) return { ...x, platoon, slotId: current.id };
+    if (current && x.slotId === current.id && !currentPlatoon) return { ...x, platoon };
+    return { ...x, platoon, slotId: "", billet: "" };
+  });
+  const pickSlot = (slotId) => setV((x) => ({
+    ...x, slotId,
+    platoon: current && slotId === current.id && currentPlatoon ? currentPlatoon : x.platoon,
+    billet: slotId === "other" && editing && !current ? x.billet : "",
+  }));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // number or callsign already used by another trooper (checked as they type)
@@ -313,7 +336,7 @@ export function TrooperForm({ mode, member, onCancel, onDone }) {
             aria-invalid={!!clash.callsign} aria-describedby={clash.callsign ? "tf-cs-clash" : undefined} />
         </label>
         <label className="field" style={{ flex: "0 1 180px" }}>UNIT
-          <select className="input" value={v.platoon} onChange={(e) => setV({ ...v, platoon: e.target.value, slotId: editing ? v.slotId : "", billet: editing ? v.billet : "" })}>
+          <select className="input" value={v.platoon} onChange={(e) => pickUnit(e.target.value)}>
             <option value="">None yet</option>
             <optgroup label="Command">{ORBAT_PLATOONS.slice(0, 3).map((p) => <option key={p}>{p}</option>)}</optgroup>
             <optgroup label="Platoons">{ORBAT_PLATOONS.slice(3, 7).map((p) => <option key={p}>{p}</option>)}</optgroup>
@@ -334,7 +357,7 @@ export function TrooperForm({ mode, member, onCancel, onDone }) {
         {layout && (v.platoon || current) ? (
           <>
             <label className="field" style={{ flex: "1 1 240px" }}>BILLET (OPTIONAL)
-              <select className="input" value={v.slotId} onChange={(e) => setV({ ...v, slotId: e.target.value, billet: e.target.value === "other" && editing && !current ? v.billet : "" })}>
+              <select className="input" value={v.slotId} onChange={(e) => pickSlot(e.target.value)}>
                 {current && <option value={current.id}>Keep current: {where(current)}</option>}
                 <option value="">{editing ? "No slot (holding)" : "No slot yet (holding)"}</option>
                 {vacantGroups(layout, v.platoon, current?.id).map((g) => (
@@ -354,6 +377,7 @@ export function TrooperForm({ mode, member, onCancel, onDone }) {
         ) : (
           <label className="field" style={{ flex: "1 1 200px" }}>BILLET (OPTIONAL)
             <input className="input" value={v.billet} onChange={set("billet")} maxLength={100} placeholder={editing ? "e.g. Medic, Squad Leader" : "Pick a unit to choose a slot"} />
+            {editing && layoutFailed && <span style={{ letterSpacing: ".04em", color: "var(--text-dim)" }}>The slots didn't load. If they're in a slot, they stay in it.</span>}
           </label>
         )}
         <label className="field" style={{ flex: "0 1 170px" }}>JOINED

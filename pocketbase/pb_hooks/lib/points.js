@@ -52,7 +52,7 @@ function ensureMember(app, discordId, name) {
 
 // ── Discord name directory (filled by the bot) ─────────────────────────────
 // quote a name in a note, unless it already carries quotes (CPL-7567 "Rex")
-function q(name) { return /["“”'‘’]/.test(name) ? name : `"${name}"`; }
+function q(name) { return /["“”‘]/.test(name) ? name : `"${name}"`; }
 function lc(v) { return String(v || "").trim().toLowerCase(); }
 function tokens(v) { return lc(v).split(/[^a-z0-9']+/).filter(Boolean); }
 
@@ -70,8 +70,11 @@ function upsertDirectory(app, rows) {
       global_name: String(r.globalName || "").slice(0, 100),
     };
     const inServer = r.left ? false : true;
+    const { identity } = require(`${__hooks}/lib/logparse.js`);
+    const known = rec && identity(rec.getString("display_name") || rec.getString("global_name"));
     if (rec && rec.getString("display_name") === vals.display_name && rec.getString("username") === vals.username &&
-        rec.getString("global_name") === vals.global_name && rec.getBool("in_server") === inServer) return;
+        rec.getString("global_name") === vals.global_name && rec.getBool("in_server") === inServer &&
+        rec.getString("service_number") === known.number && rec.getString("callsign_lc") === (known.number ? known.name : "")) return;
     if (!rec) { rec = new Record(col); rec.set("discord_id", id); }
     if (!r.left || !rec.getString("display_name")) {
       rec.set("display_name", vals.display_name);
@@ -81,7 +84,6 @@ function upsertDirectory(app, rows) {
       rec.set("username_lc", lc(vals.username));
       rec.set("global_lc", lc(vals.global_name));
     }
-    const { identity } = require(`${__hooks}/lib/logparse.js`);
     const who = identity(rec.getString("display_name") || rec.getString("global_name"));
     rec.set("service_number", who.number);
     rec.set("callsign_lc", who.number ? who.name : "");
@@ -179,6 +181,61 @@ function dayToDate(day) {
   return day + " 12:00:00.000Z";
 }
 
+// What admins changed by hand on a log's attendee list, from the audit trail:
+// { memberId: "added" | "changed" | "removed" }
+function handEdits(app, eventId) {
+  const out = {};
+  app.findRecordsByFilter("audit_log", "event = {:e} && member != '' && (action = 'attendee_added' || action = 'attendee_changed' || action = 'attendee_removed')", "created", 0, 0, { e: eventId }).forEach((a) => {
+    const m = a.getString("member");
+    const what = a.getString("action").replace("attendee_", "");
+    out[m] = what === "changed" && out[m] === "added" ? "added" : what;
+  });
+  return out;
+}
+
+// Names nobody on the roster matched that admins took off the list.
+function removedNames(app, eventId) {
+  return app.findRecordsByFilter("audit_log", "event = {:e} && member = '' && action = 'attendee_removed'", "", 0, 0, { e: eventId })
+    .map((a) => lc(a.getString("detail").replace(/ \([^()]*\)$/, ""))); // "Mystery (trainee, point)"
+}
+
+// The post was edited and read again: put the admins' own changes back on top.
+// Someone they matched or changed keeps that if the post still names them,
+// someone they added stays, someone they removed stays off.
+// rows is changed in place. Returns the names it was done for.
+function keepHandEdits(app, eventId, rows, oldRows) {
+  const edits = handEdits(app, eventId);
+  const kept = [];
+  const gone = removedNames(app, eventId);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!rows[i].member && gone.indexOf(lc(rows[i].name)) !== -1) kept.push(rows.splice(i, 1)[0].name);
+  }
+  Object.keys(edits).forEach((id) => {
+    const at = rows.map((r) => r.member).indexOf(id);
+    if (edits[id] === "removed") {
+      if (at !== -1) kept.push(rows.splice(at, 1)[0].name);
+      return;
+    }
+    const old = oldRows.filter((r) => r.getString("member") === id)[0];
+    if (!old) return;
+    const named = rows.filter((r) => lc(r.name) === lc(old.getString("name")));
+    let row = at !== -1 ? rows[at] : named.filter((r) => !r.member)[0];
+    // matched to the wrong person here before and put right by hand: keep the correction
+    if (!row && edits[id] === "changed") row = named.filter((r) => !edits[r.member])[0];
+    if (!row) {
+      if (edits[id] !== "added") return;
+      row = { name: old.getString("name") };
+      rows.push(row);
+    }
+    row.member = id;
+    row.discord_id = old.getString("discord_id");
+    row.role = old.getString("role");
+    row.award = old.getBool("award_point");
+    kept.push(row.name);
+  });
+  return kept;
+}
+
 // body: { messageId, channelId, authorId, authorName, content, postedAt, mentions: {id: name} }
 function ingestLog(app, body) {
   const o = require(`${__hooks}/lib/orbat.js`);
@@ -234,11 +291,16 @@ function ingestLog(app, body) {
   let eventId = "";
   app.runInTransaction((tx) => {
     const ev = existing ? tx.findRecordById("events", existing.id) : new Record(tx.findCollectionByNameOrId("events"));
-    ev.set("type", type);
-    ev.set("title", parsed.qualification);
+    // an edited post only replaces what changed in it, so a title, date or type
+    // corrected on the site isn't undone by an unrelated edit
+    const was = existing ? parseLog(existing.getString("raw_text"), body.postedAt) : null;
+    if (!existing) ev.set("type", type);
+    if (!was || was.qualification !== parsed.qualification) ev.set("title", parsed.qualification);
     ev.set("qualification", parsed.qualification);
-    ev.set("event_date", dayToDate(parsed.date));
-    ev.set("date_needs_check", !!parsed.dateNeedsCheck);
+    if (!was || was.date !== parsed.date || was.dateNeedsCheck !== parsed.dateNeedsCheck) {
+      ev.set("event_date", dayToDate(parsed.date));
+      ev.set("date_needs_check", !!parsed.dateNeedsCheck);
+    }
     ev.set("source", "discord");
     ev.set("status", "pending");
     ev.set("discord_message_id", messageId);
@@ -246,10 +308,10 @@ function ingestLog(app, body) {
     ev.set("discord_author_id", String(body.authorId || "").slice(0, 32));
     ev.set("discord_author_name", String(body.authorName || "").slice(0, 100));
     ev.set("raw_text", content);
-    ev.set("bot_notified", false);
+    ev.set("bot_notified", true); // the bot adds 📝 itself when it sends a log in
 
     // who was there, in order: instructors, trainees, then anyone only listed for points
-    const notes = parsed.notes.slice();
+    let notes = parsed.notes.slice();
     const rows = [];
     const byKey = {};
     const noted = {};
@@ -288,6 +350,12 @@ function ingestLog(app, body) {
     addPeople(parsed.instructors, "instructor", false);
     addPeople(parsed.trainees, "trainee", false);
     addPeople(parsed.awarded, "attendee", true);
+    const oldRows = existing ? tx.findRecordsByFilter("attendance", "event = {:e}", "", 0, 0, { e: ev.id }) : [];
+    const kept = existing ? keepHandEdits(tx, ev.id, rows, oldRows) : [];
+    if (kept.length) {
+      notes = notes.filter((n) => !kept.some((k) => n.indexOf(q(k)) === 0));
+      notes.push(`The post was edited. Changes made here were kept for ${kept.join(", ")}. Check they're still right.`);
+    }
     rows.filter((r) => r.award && !r.member).forEach((r) => {
       const msg = `${q(r.name)} isn't on the roster or in the Discord. Pick the right member before approving.`;
       if (!noted["n:" + lc(r.name)]) { noted["n:" + lc(r.name)] = true; notes.push(msg); }
@@ -298,14 +366,12 @@ function ingestLog(app, body) {
     tx.save(ev);
     eventId = ev.id;
 
-    const summary = `${rows.length} ${rows.length === 1 ? "person" : "people"} named, ${rows.filter((r) => r.award).length} for points, dated ${audit.day(parsed.date + " 12:00:00Z")}${parsed.dateNeedsCheck ? " (needs checking)" : ""}.`;
+    const summary = `${rows.length} ${rows.length === 1 ? "person" : "people"} named, ${rows.filter((r) => r.award).length} for points, dated ${audit.day(ev.getString("event_date"))}${ev.getBool("date_needs_check") ? " (needs checking)" : ""}.`;
     if (!existing) audit.write(tx, { event: ev, action: "logged", actorName, detail: "Logged in Discord. " + summary, after: content });
     else if (reopened) audit.write(tx, { event: ev, action: "reopened", actorName, detail: "The post was edited back into a log. " + summary, before: existing.getString("raw_text"), after: content });
     else audit.write(tx, { event: ev, action: "post_edited", actorName, detail: "The post was edited, so the log was read again. " + summary, before: existing.getString("raw_text"), after: content });
 
-    if (existing) {
-      tx.findRecordsByFilter("attendance", "event = {:e}", "", 0, 0, { e: ev.id }).forEach((r) => tx.delete(r));
-    }
+    oldRows.forEach((r) => tx.delete(r));
     const col = tx.findCollectionByNameOrId("attendance");
     rows.forEach((row) => {
       const a = new Record(col);
@@ -324,7 +390,9 @@ function ingestLog(app, body) {
 // Approve: every ticked attendee gets exactly 1 point. Deny: nothing.
 // award (optional): { kind, key, level, members } — a qualification or
 // certification for the ticked troopers, see lib/awards.js
-function reviewEvent(app, eventId, decision, note, auth, award) {
+// seenText (optional): the Discord post as the reviewer saw it. If the post was
+// edited since, the names may have changed too, so they have to look again.
+function reviewEvent(app, eventId, decision, note, auth, award, seenText) {
   if (decision !== "approve" && decision !== "deny") throw new BadRequestError("Choose approve or deny.");
   const why = String(note || "").trim().slice(0, 500);
   if (decision === "deny" && why.length < 3) throw new BadRequestError("Give a reason for the denial. The person who logged it will see it in Discord.");
@@ -334,6 +402,9 @@ function reviewEvent(app, eventId, decision, note, auth, award) {
   app.runInTransaction((tx) => {
     const ev = tx.findRecordById("events", eventId);
     if (ev.getString("status") !== "pending") throw new BadRequestError("This event has already been reviewed.");
+    if (seenText !== undefined && seenText !== null && String(seenText) !== ev.getString("raw_text")) {
+      throw new BadRequestError("The Discord post was edited while you had this open. Check the new version, then try again.");
+    }
     const rows = tx.findRecordsByFilter("attendance", "event = {:e}", "", 0, 0, { e: ev.id });
     if (decision === "approve") {
       if (ev.getBool("date_needs_check")) throw new BadRequestError("Check the date and confirm it before approving.");
@@ -395,7 +466,7 @@ function pointKind(isOperation, hostPlatoon, memberPlatoon) {
 }
 
 function adjustPoints(app, memberId, amount, reason, auth) {
-  const n = parseInt(amount, 10);
+  const n = /^[+-]?\d+$/.test(String(amount).trim()) ? parseInt(amount, 10) : 0;
   if (!n || Math.abs(n) > 100) throw new BadRequestError("Amount must be a whole number between -100 and 100, not 0.");
   const why = String(reason || "").trim();
   if (why.length < 3) throw new BadRequestError("Give a reason for the adjustment.");
@@ -436,6 +507,19 @@ function leaderboard(app, since, from, to) {
   return rows.map((r) => ({ id: r.id, name: r.display_name, platoon: r.platoon, discordId: r.discord_id, registered: !!r.registered, total: r.total, recent: r.recent, allTime: r.all_time, billeted: r.billeted, fillIn: r.fill_in, training: r.training, adjustment: r.adjustment }));
 }
 
+// Every registered trooper's total inside a campaign's dates: just enough to
+// place one trooper, without working out the whole leaderboard.
+function campaignTotals(app, from, to) {
+  const rows = arrayOf(new DynamicModel({ id: "", total: 0 }));
+  const at = "COALESCE(NULLIF(p.earned_at, ''), p.created)";
+  app.db().newQuery(
+    "SELECT m.id, COALESCE(SUM(p.amount), 0) AS total FROM members m LEFT JOIN points p ON p.member = m.id " +
+    `AND COALESCE(p.carried_over, FALSE) = FALSE AND ${at} >= {:from}` + (to ? ` AND ${at} < {:to}` : "") +
+    " WHERE m.registered = TRUE GROUP BY m.id"
+  ).bind(Object.assign({ from: (from || "1970-01-01") + " 00:00:00.000Z" }, to ? { to: to + " 00:00:00.000Z" } : {})).all(rows);
+  return rows.map((r) => ({ id: r.id, total: r.total }));
+}
+
 // Unit Leader tools (the can_manage_logs permission).
 function canManageLogs(auth) { return !!auth && auth.getBool("can_manage_logs"); }
 const MANAGE_NEEDED = "This needs the Edit & retract logs permission (Unit Leader by default).";
@@ -469,7 +553,7 @@ function retractEvent(app, eventId, reason, auth) {
     ev.set("review_note", why);
     ev.set("reviewed_by", auth.id);
     ev.set("reviewed_at", new Date().toISOString().replace("T", " "));
-    ev.set("bot_notified", true);
+    ev.set("bot_notified", ev.getString("source") !== "discord"); // the bot takes its ✅ or ❌ off
     tx.save(ev);
     audit.write(tx, { event: ev, action: "retracted", actor: auth, actorName: actorLabel(auth), detail: `Retracted (it was ${was}).${pointsText(names)}${awardsOff} Reason: ${why}` });
     out = { ok: true, pointsRemoved: names.length };
@@ -491,7 +575,7 @@ function reopenEvent(app, eventId, auth) {
     const awardsOff = require(`${__hooks}/lib/awards.js`).removeForEvent(tx, ev, auth, actorLabel(auth));
     ev.set("status", "pending");
     ev.set("review_note", "");
-    ev.set("bot_notified", true);
+    ev.set("bot_notified", ev.getString("source") !== "discord"); // the bot puts 📝 back
     tx.save(ev);
     audit.write(tx, { event: ev, action: "reopened_for_edit", actor: auth, actorName: actorLabel(auth), detail: `Reopened to edit (it was ${was}).${pointsText(names)}${awardsOff} They come back when it's approved again.` });
     out = { ok: true, pointsRemoved: names.length };
@@ -499,4 +583,4 @@ function reopenEvent(app, eventId, auth) {
   return out;
 }
 
-module.exports = { retractEvent, reopenEvent, pointKind, actorLabel, upsertDirectory, resolveName, ingestLog, reviewEvent, adjustPoints, leaderboard, ensureMember, memberByDiscord };
+module.exports = { campaignTotals, keepHandEdits, retractEvent, reopenEvent, pointKind, actorLabel, upsertDirectory, resolveName, ingestLog, reviewEvent, adjustPoints, leaderboard, ensureMember, memberByDiscord };

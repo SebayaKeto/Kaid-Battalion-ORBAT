@@ -393,6 +393,8 @@ function RangerPage({ unit, data, ix, canPlace, canLayout, editLayout, setEditLa
     return () => clearTimeout(t);
   }, [gate]);
   const squads = data.sections.filter((s) => s.unit === unit.id);
+  // Rangers who aren't in a slot
+  const mine = data.members.filter((m) => m.platoon === unit.platoon && m.status !== "discharged");
   const common = { data, ix, canPlace, editLayout, onOpen, onAssign, onLayoutChanged, onError, ranger: true };
   return (
     <div className="ranger">
@@ -418,6 +420,7 @@ function RangerPage({ unit, data, ix, canPlace, canLayout, editLayout, setEditLa
           {squads.map((s) => <Section key={s.id} section={s} accent={s.code === "EYES ONLY" ? "#8f1f19" : "#3e5a44"} {...common} />)}
           {editLayout && <AddSection unit={unit} sort={squads.length} onDone={onLayoutChanged} onError={onError} />}
         </div>
+        <Pools members={mine} data={data} ix={ix} onOpen={onOpen} />
         <section className="sq" style={{ borderTop: "2px solid #8f1f19" }}>
           <h2 className="h2" style={{ color: "#e6eedc" }}>RANGER TAB HOLDERS · CLEARED FOR TASKING</h2>
           <p className="mono" style={{ margin: 0, fontSize: 12, color: "#87957f" }}>This list fills itself from the Ranger Tab award once awards are added to service records.</p>

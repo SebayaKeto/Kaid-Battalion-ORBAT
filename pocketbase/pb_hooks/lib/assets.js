@@ -35,7 +35,8 @@ function units(app) {
   return app.findRecordsByFilter("orbat_units", "key = 'battalion' || kind = 'line' || kind = 'ranger'", "sort", 0, 0)
     .map((u) => ({ key: u.getString("key"), name: u.getString("name"), color: u.getString("color") }));
 }
-function unitMap(app) { const m = {}; units(app).forEach((u) => { m[u.key] = u; }); return m; }
+// no prototype, so a made-up unit called "constructor" isn't found
+function unitMap(app) { const m = Object.create(null); units(app).forEach((u) => { m[u.key] = u; }); return m; }
 
 function typeOut(r) {
   return {
@@ -137,7 +138,7 @@ function log(app, body, auth) {
 
   const um = unitMap(app);
   const held = heldMap(app, camp.id);
-  const typeCache = {};
+  const typeCache = Object.create(null);
   const checked = lines.map((l, i) => {
     const n = i + 1;
     const unit = String(l.unit || "");
@@ -430,26 +431,19 @@ function setStartingSupply(app, body, auth) {
 }
 
 // ── image backups: pocketbase/asset_images/<name>.<ext> ──────────────────
-function imgDir(app) { return app.dataDir() + "/../asset_images"; }
-function slug(v) { return String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "asset"; }
-function exists(p) { try { $os.stat(p); return true; } catch (_) { return false; } }
-function ext(file) { const x = String(file).split(".").pop().toLowerCase(); return EXTS.indexOf(x) === -1 ? "png" : x; }
-function removeCopies(app, base) { EXTS.forEach((x) => { const p = `${imgDir(app)}/${base}.${x}`; if (exists(p)) { try { $os.remove(p); } catch (_) {} } }); }
+function imgOptions(app) {
+  const c = require(`${__hooks}/lib/copies.js`);
+  return {
+    dir: app.dataDir() + "/../asset_images", field: "image",
+    base: (r) => c.fileName(r.getString("name"), "asset"),
+    oldBase: (r) => c.slug(r.getString("name"), "asset"),
+    siblings: () => app.findRecordsByFilter("asset_types", "id != ''", "", 0, 0),
+  };
+}
 
 function syncImage(app, r, before) {
   try {
-    const base = slug(r.getString("name"));
-    if (before) {
-      const oldBase = slug(before.getString("name"));
-      if (oldBase !== base || (before.getString("image") && !r.getString("image"))) removeCopies(app, oldBase);
-    }
-    const file = r.getString("image");
-    if (!file) { removeCopies(app, base); return; }
-    if (before && before.getString("image") === file && exists(`${imgDir(app)}/${base}.${ext(file)}`)) return;
-    const src = `${app.dataDir()}/storage/${r.collection().id}/${r.id}/${file}`;
-    $os.mkdirAll(imgDir(app), 0o755);
-    removeCopies(app, base);
-    $os.writeFile(`${imgDir(app)}/${base}.${ext(file)}`, $os.readFile(src), 0o644);
+    require(`${__hooks}/lib/copies.js`).sync(app, r, before, imgOptions(app));
   } catch (err) {
     console.log("[orbat] couldn't save a copy of the asset image:", err);
   }
@@ -457,13 +451,15 @@ function syncImage(app, r, before) {
 
 function restoreImages(app) {
   let n = 0;
-  try { app.findCollectionByNameOrId("asset_types"); } catch (_) { return; } // first start: the migration hasn't run yet
   try {
-    app.findRecordsByFilter("asset_types", "image = '' && status = 'approved'", "", 0, 0).forEach((r) => {
-      const base = slug(r.getString("name"));
-      const x = EXTS.find((e) => exists(`${imgDir(app)}/${base}.${e}`));
-      if (!x) return;
-      r.set("image", $filesystem.fileFromPath(`${imgDir(app)}/${base}.${x}`));
+    const c = require(`${__hooks}/lib/copies.js`);
+    const o = imgOptions(app);
+    const all = app.findRecordsByFilter("asset_types", "id != ''", "", 0, 0);
+    all.filter((r) => r.getString("image") && c.needsCopy(r, o)).forEach((r) => syncImage(app, r, null));
+    all.filter((r) => !r.getString("image") && r.getString("status") === "approved").forEach((r) => {
+      const file = c.saved(r, o);
+      if (!file) return;
+      r.set("image", $filesystem.fileFromPath(file));
       app.save(r);
       n++;
     });

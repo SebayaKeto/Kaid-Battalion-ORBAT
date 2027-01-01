@@ -3,7 +3,7 @@
 // 41st Orbat login portal
 // - Discord sign-in (must be in the 41st Discord server), roles → permissions
 // - username + password sign-in
-// - if a session's IP changes, it is ended and the member must re-enter their password
+// - if a session's IP changes, it is ended and the member must re-enter their password (lib/gate.js)
 // - every sign-in and forced re-login is written to security_log
 
 // ── Discord provider from environment ──────────────────────────────────────
@@ -67,6 +67,9 @@ onRecordAuthWithOAuth2Request((e) => {
     throw new ForbiddenError("Your connection changed. Sign in with your username and password.", { code: "password_required" });
   }
 
+  // the site has no use for the email address Discord sends along, so it isn't kept
+  e.oAuth2User.email = "";
+
   // createData is empty unless the browser sends one, and a browser could send
   // fields like is_full, so new accounts always start from this fixed set.
   if (e.isNewRecord) {
@@ -94,13 +97,18 @@ onRecordAuthWithPasswordRequest((e) => {
   if (!e.record) {
     try { e.record = e.app.findFirstRecordByData("users", "username", e.identity); } catch (_) {}
   }
+  const guess = o.startGuess(e.identity, e.realIP(), e.record);
 
-  if (e.record && !e.record.getBool("has_password")) {
-    throw new BadRequestError("Sign in with Discord first to set up your username and password.", { code: "setup_required" });
-  }
+  // Until the password is right, every failure gets the same answer, so nobody
+  // can find out which usernames exist or whose access was removed. It also has
+  // to take as long: checking a password is slow, so skipping it would show.
+  const hasPassword = !!e.record && e.record.getBool("has_password");
+  if (!hasPassword) new Record(e.app.findCollectionByNameOrId("users")).setPassword("takes as long as a real check");
+  const known = hasPassword && e.record.validatePassword(String(e.password || ""));
+  if (known) o.forgetGuess(guess);
 
   // re-check Discord membership and roles before letting them in
-  if (e.record && e.record.getString("discord_id")) {
+  if (known && e.record.getString("discord_id")) {
     const member = o.fetchGuildMember(e.record.getString("discord_id"));
     if (member.checked && !member.inGuild) {
       o.log(e.app, { user: e.record, event: "denied_not_in_server", method: "password", ip: e.realIP(), ua: o.userAgent(e) });
@@ -111,7 +119,7 @@ onRecordAuthWithPasswordRequest((e) => {
       e.app.save(e.record);
     }
   }
-  if (e.record && !o.isStaff(e.record)) {
+  if (known && !o.isStaff(e.record)) {
     o.log(e.app, { user: e.record, event: "denied_not_staff", method: "password", ip: e.realIP(), ua: o.userAgent(e) });
     throw new ForbiddenError(o.NOT_STAFF, { code: "not_staff" });
   }
@@ -145,36 +153,7 @@ onRecordAuthRequest((e) => {
   e.next();
 }, "users");
 
-// ── IP check on every authenticated request ────────────────────────────────
-routerUse((e) => {
-  const auth = e.auth;
-  if (!auth || auth.collection().name !== "users") return e.next();
-
-  const path = e.request.url.path;
-  if (path.indexOf("/api/collections/users/auth-with-") === 0 ||
-      path === "/api/collections/users/auth-methods" ||
-      path.indexOf("/api/") !== 0) {
-    return e.next();
-  }
-
-  const o = require(`${__hooks}/lib/orbat.js`);
-  const ip = e.realIP();
-  const sessionIp = auth.getString("session_ip");
-  const mode = o.config().ipMode;
-
-  if (auth.getBool("reauth_required")) {
-    throw new UnauthorizedError("Please sign in again.", { code: "reauth_required" });
-  }
-  if (!o.sameNetwork(sessionIp, ip, mode)) {
-    const user = e.app.findRecordById("users", auth.id);
-    user.set("reauth_required", true);
-    e.app.save(user);
-    o.log(e.app, { user, event: "ip_changed", ip, prevIp: sessionIp, ua: o.userAgent(e), detail: "session ended; password required" });
-    throw new UnauthorizedError("Your connection changed. Please sign in with your username and password.", { code: "reauth_required" });
-  }
-  // staff access removed (Discord roles changed): the session ends, the public view stays
-  if (!o.isStaff(auth)) {
-    throw new UnauthorizedError("You no longer have a staff role, so you've been signed out. The ORBAT is still open to view.", { code: "not_staff" });
-  }
-  return e.next();
+// Every 15 minutes: forget sign-in counts that no longer matter.
+cronAdd("orbat_guess_cleanup", "*/15 * * * *", () => {
+  require(`${__hooks}/lib/orbat.js`).forgetOldGuesses();
 });

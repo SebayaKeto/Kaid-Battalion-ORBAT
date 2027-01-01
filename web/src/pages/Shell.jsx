@@ -43,7 +43,7 @@ export default function Shell({ me, onSignOut, onRefresh, accessUpdate, onApplyA
     { key: "account", label: "MY ACCOUNT" },
     canPoints && { key: "approvals", label: `APPROVALS${pendingCount ? ` · ${pendingCount}` : ""}`, admin: true },
     canStaff && { key: "members", label: "MEMBERS", admin: true },
-    canStaff && { key: "security", label: "SECURITY LOG", admin: true },
+    p.is_full && { key: "security", label: "SECURITY LOG", admin: true },
     p.is_full && { key: "access", label: "DISCORD ACCESS", admin: true },
   ].filter(Boolean);
   const [tab, setTabState] = useState("home");

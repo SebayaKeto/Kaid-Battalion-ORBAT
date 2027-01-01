@@ -61,11 +61,14 @@ function day(iso) {
   return d.getUTCDate() + " " + m[d.getUTCMonth()] + " " + d.getUTCFullYear();
 }
 
+// Names and reasons as plain text, so nobody can make the bot post a disguised link.
+function plain(v) { return String(v || "").replace(/[\\*_~`|[\]]/g, "\\$&"); }
+
 // The message the bot posts in the Discord audit channel for one row.
 function discordText(app, row, guildId) {
   const unix = Math.floor(new Date(row.getString("created").replace(" ", "T")).getTime() / 1000);
-  const who = row.getString("actor_name") || "someone";
-  const title = row.getString("event_title") || "a log";
+  const who = plain(row.getString("actor_name")) || "someone";
+  const title = plain(row.getString("event_title")) || "a log";
   let ev = null;
   try { if (row.getString("event")) ev = app.findRecordById("events", row.getString("event")); } catch (_) {}
   const action = row.getString("action");
@@ -73,7 +76,7 @@ function discordText(app, row, guildId) {
     ? ` · [post](<https://discord.com/channels/${guildId}/${ev.getString("discord_channel_id")}/${ev.getString("discord_message_id")}>)`
     : "";
   const when = ev ? ` (${day(ev.getString("event_date"))})` : "";
-  const detail = row.getString("detail") && action !== "post_edited_after_review" ? "\n> " + row.getString("detail").replace(/\n/g, "\n> ") : "";
+  const detail = row.getString("detail") && action !== "post_edited_after_review" ? "\n> " + plain(row.getString("detail")).replace(/\n/g, "\n> ") : "";
   const head = {
     approved: `✅ **${title}**${when} approved by **${who}**`,
     denied: `❌ **${title}**${when} denied by **${who}**`,

@@ -26,8 +26,10 @@ loadEnv(path.join(__dirname, "..", ".env"));
 const TOKEN = process.env.DISCORD_BOT_TOKEN;
 const SECRET = process.env.ORBAT_BOT_SECRET;
 const SITE = process.env.ORBAT_URL || "http://127.0.0.1:8090";
-if (!TOKEN) { console.error("DISCORD_BOT_TOKEN is missing from .env"); process.exit(1); }
-if (!SECRET) { console.error("ORBAT_BOT_SECRET is missing from .env (start-orbat.ps1 creates one)"); process.exit(1); }
+// start-orbat.ps1 restarts the bot when it stops, except on this code: a setting has to be fixed first
+const FIX_SETTINGS = 2;
+if (!TOKEN) { console.error("DISCORD_BOT_TOKEN is missing from .env"); process.exit(FIX_SETTINGS); }
+if (!SECRET) { console.error("ORBAT_BOT_SECRET is missing from .env (start-orbat.ps1 creates one)"); process.exit(FIX_SETTINGS); }
 
 const api = h.makeApi(SITE, SECRET);
 let config = { guildId: "", logChannels: {} };
@@ -48,7 +50,8 @@ const watched = (message) => has(message.channelId) || has(message.channel?.pare
 
 async function fetchMessage(channelId, messageId) {
   const channel = await client.channels.fetch(channelId);
-  return channel.messages.fetch(messageId);
+  // force: the copy the bot remembers can be out of date
+  return channel.messages.fetch({ message: messageId, force: true });
 }
 
 async function handleLog(message) {
@@ -62,6 +65,52 @@ async function handleLog(message) {
   }
 }
 
+// Catches up on whatever happened while the bot wasn't connected: new logs
+// (posts already seen are ignored), and pending logs whose post was edited or deleted.
+const catchUp = h.oneAtATime(async () => {
+  for (const channelId of Object.keys(config.logChannels)) {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      let checked = 0;
+      if (channel.messages) {
+        const recent = await channel.messages.fetch({ limit: 100 });
+        for (const m of [...recent.values()].reverse()) { await handleLog(m); checked++; }
+      }
+      if (channel.threads) {
+        const active = await channel.threads.fetchActive();
+        const archived = await channel.threads.fetchArchived({ limit: 25 }).catch(() => ({ threads: new Map() }));
+        for (const thread of [...active.threads.values(), ...archived.threads.values()]) {
+          if (thread.parentId !== channelId) continue;
+          const msgs = await thread.messages.fetch({ limit: 50 }).catch(() => new Map());
+          for (const m of [...msgs.values()].reverse()) { await handleLog(m); checked++; }
+        }
+      }
+      console.log(`[bot] watching #${channel.name} and its threads (${checked} recent posts checked)`);
+    } catch (err) {
+      console.log(`[bot] can't read channel ${channelId}:`, err.message, "- check the bot can View Channel and Read Message History there");
+    }
+  }
+  await checkPending();
+});
+
+const checkPending = h.oneAtATime(async () => {
+  try {
+    const n = await h.checkPending(api, fetchMessage);
+    if (n) console.log(`[bot] ${n} pending log(s) brought in line with their Discord posts`);
+  } catch (err) { console.log("[bot] pending check:", err.message); }
+});
+
+// Settings come from the site, which may restart with new ones while the bot runs.
+async function refreshConfig() {
+  try {
+    const next = await api("GET", "/api/orbatbot/config");
+    const newChannels = JSON.stringify(next.logChannels) !== JSON.stringify(config.logChannels);
+    config = next;
+    if (newChannels) { console.log("[bot] the log channels changed"); await catchUp(); }
+  } catch (_) { /* the site is restarting: keep the settings we have */ }
+}
+
+let ready = false;
 client.once(Events.ClientReady, async (c) => {
   console.log(`[bot] online as ${c.user.tag}`);
   c.user.setActivity("training logs", { type: ActivityType.Watching });
@@ -89,48 +138,49 @@ client.once(Events.ClientReady, async (c) => {
     console.log("[bot] couldn't read the member list:", err.message, "- check Server Members Intent is on");
   }
 
-  // catch up on logs posted while the bot was offline (already-seen posts are ignored)
-  for (const channelId of Object.keys(config.logChannels)) {
-    try {
-      const channel = await c.channels.fetch(channelId);
-      let checked = 0;
-      if (channel.messages) {
-        const recent = await channel.messages.fetch({ limit: 100 });
-        for (const m of [...recent.values()].reverse()) { await handleLog(m); checked++; }
-      }
-      if (channel.threads) {
-        const active = await channel.threads.fetchActive();
-        const archived = await channel.threads.fetchArchived({ limit: 25 }).catch(() => ({ threads: new Map() }));
-        for (const thread of [...active.threads.values(), ...archived.threads.values()]) {
-          if (thread.parentId !== channelId) continue;
-          const msgs = await thread.messages.fetch({ limit: 50 }).catch(() => new Map());
-          for (const m of [...msgs.values()].reverse()) { await handleLog(m); checked++; }
-        }
-      }
-      console.log(`[bot] watching #${channel.name} and its threads (${checked} recent posts checked)`);
-    } catch (err) {
-      console.log(`[bot] can't read channel ${channelId}:`, err.message, "- check the bot can View Channel and Read Message History there");
-    }
-  }
+  await catchUp();
   if (config.auditChannel) console.log(`[bot] audit feed goes to channel ${config.auditChannel}`);
   else console.log("[bot] no ORBAT_AUDIT_CHANNEL set, so the Discord audit feed is off");
   if (config.assetsChannel) console.log(`[bot] assets log goes to channel ${config.assetsChannel}`);
   else console.log("[bot] no ORBAT_ASSETS_CHANNEL set, so the Discord assets log is off");
   const sendTo = async (channelId, payload) => (await c.channels.fetch(channelId)).send(payload);
-  const tick = async () => {
+  const tick = h.oneAtATime(async () => {
     await h.syncReviewed(api, fetchMessage, config.staffRoles || []).catch((err) => console.log("[bot] review sync:", err.message));
     await h.syncAudit(api, sendTo).catch((err) => console.log("[bot] audit sync:", err.message));
-  };
+  });
   tick();
   setInterval(tick, 20000);
+  setInterval(refreshConfig, 5 * 60000);
+  setInterval(checkPending, 60 * 60000);
+  ready = true;
 });
+
+// Discord started a new session after a break, so events in between were lost
+client.on(Events.ShardReady, () => { if (ready) catchUp(); });
 
 client.on(Events.MessageCreate, handleLog);
 client.on(Events.MessageUpdate, (_old, now) => handleLog(now));
-client.on(Events.MessageDelete, async (message) => {
-  if (!watched(message)) return;
-  api("POST", "/api/orbatbot/log-deleted", { messageId: message.id }).catch(() => {});
+// Deletions are read from Discord's raw events: discord.js leaves out posts in
+// threads it hasn't loaded, and posts removed in bulk.
+client.on(Events.Raw, ({ t, d }) => {
+  if (t === "MESSAGE_DELETE" || t === "MESSAGE_DELETE_BULK") {
+    if (!d.guild_id || (config.guildId && d.guild_id !== config.guildId)) return;
+    const channel = client.channels.cache.get(d.channel_id);
+    // a thread that isn't loaded might be one of ours; the site ignores posts it doesn't know
+    if (channel && !has(channel.id) && !has(channel.parentId)) return;
+    for (const messageId of d.ids || [d.id]) api("POST", "/api/orbatbot/log-deleted", { messageId }).catch(() => {});
+  }
+  // an old thread was opened again: load it, or its new posts are never seen
+  if (t === "THREAD_UPDATE" && has(d.parent_id) && !client.channels.cache.has(d.id)) loadThread(d.id);
 });
+
+async function loadThread(id) {
+  try {
+    const thread = await client.channels.fetch(id);
+    const recent = await thread.messages.fetch({ limit: 20 });
+    for (const m of [...recent.values()].reverse()) await handleLog(m);
+  } catch (err) { console.log("[bot] couldn't open thread", id, err.message); }
+}
 
 client.on(Events.GuildMemberAdd, (member) => {
   if (config.guildId && member.guild.id !== config.guildId) return;
@@ -158,6 +208,10 @@ client.on(Events.Error, (err) => console.log("[bot] discord error:", err.message
 
 client.login(TOKEN).catch((err) => {
   console.error("[bot] Discord login failed:", err.message);
-  if (/disallowed intents/i.test(err.message)) console.error("      Turn on Server Members Intent and Message Content Intent on the Bot page of the Developer Portal.");
-  process.exit(1);
+  const intents = /disallowed intents/i.test(err.message);
+  if (intents) console.error("      Turn on Server Members Intent and Message Content Intent on the Bot page of the Developer Portal.");
+  // not process.exit() straight away: on Windows, Node can crash while the request is still closing,
+  // and the restart loop would get the wrong code
+  process.exitCode = intents || err.code === "TokenInvalid" ? FIX_SETTINGS : 1;
+  setTimeout(() => process.exit(), 1000);
 });

@@ -26,7 +26,7 @@ routerAdd("GET", "/api/orbat/members/check", (e) => {
   if (!r.canRecruit(e.auth)) throw new ForbiddenError("Recruitment access needed.");
   const q = e.request.url.query();
   let number = String(q.get("number") || "").trim();
-  let callsign = String(q.get("callsign") || "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
+  let callsign = String(q.get("callsign") || "").replace(/["“”]/g, "").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
   const self = String(q.get("self") || "");
   if (!/^\d{4}$/.test(number)) number = "";
   if (callsign.length < 2) callsign = "";
@@ -52,22 +52,23 @@ routerAdd("POST", "/api/orbat/members/{id}/update", (e) => {
   const body = e.requestInfo().body || {};
   const id = e.request.pathValue("id");
   if (!r.canRecruit(e.auth)) throw new ForbiddenError("Recruitment access needed.");
-  // slotId from the billet dropdown: a slot id, "" for no slot, "other" for a typed billet
-  const want = body.slotId === undefined ? null : String(body.slotId);
-  let cur = null;
-  try { cur = e.app.findFirstRecordByFilter("orbat_slots", "member = {:m}", { m: id }); } catch (_) {}
-  // leaving their slot: empty it first so the typed billet (if any) sticks
-  if (want !== null && cur && (want === "" || want === "other")) r.assignSlot(e.app, cur.id, "", e.auth);
-  const out = r.update(e.app, id, body, e.auth);
-  if (want && want !== "other" && (!cur || want !== cur.id)) {
-    const status = String(body.status || "");
-    if (["active_reserve", "inactive_reserve", "discharged"].indexOf(status) !== -1) {
-      out.slotError = "Reserves and discharged troopers don't hold a slot.";
-    } else {
-      try { out.slot = r.assignSlot(e.app, want, id, e.auth).slot || ""; }
-      catch (err) { out.slotError = (err && err.message) || "Couldn't place them in that slot."; }
-    }
-  }
+  // slotId from the billet dropdown: a slot id, "" for no slot, "other" for a
+  // typed billet. Left out: they stay where they are.
+  const want = body.slotId === undefined || body.slotId === null ? null : String(body.slotId);
+  let out = {};
+  // details and slot are saved together: if either is refused, nothing changes
+  e.app.runInTransaction((tx) => {
+    let cur = null;
+    try { cur = tx.findFirstRecordByFilter("orbat_slots", "member = {:m}", { m: id }); } catch (_) {}
+    const leaving = want === "" || want === "other";
+    const moving = !!want && !leaving && (!cur || want !== cur.id);
+    // leaving their slot: empty it first so the typed billet (if any) sticks
+    if (cur && leaving) r.assignSlot(tx, cur.id, "", e.auth);
+    out = r.update(tx, id, body, e.auth, leaving || moving ? null : cur);
+    if (!moving) return;
+    if (r.SLOTLESS.indexOf(String(body.status || "")) !== -1) out.slotError = "Reserves and discharged troopers don't hold a slot.";
+    else out.slot = r.assignSlot(tx, want, id, e.auth).slot || "";
+  });
   return e.json(200, out);
 }, $apis.requireAuth("users"));
 
@@ -145,10 +146,6 @@ onRecordUpdate((e) => {
   e.next();
   require(`${__hooks}/lib/logos.js`).sync(e.app, e.record, before);
 }, "orbat_sections");
-onBootstrap((e) => {
-  e.next();
-  require(`${__hooks}/lib/logos.js`).restore(e.app);
-});
 onRecordDeleteRequest((e) => {
   const filled = e.app.findRecordsByFilter("orbat_slots", "section = {:s} && member != ''", "", 1, 0, { s: e.record.id });
   if (filled.length) throw new BadRequestError("Move everyone out of this section before deleting it.");

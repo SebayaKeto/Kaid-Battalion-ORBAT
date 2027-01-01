@@ -38,7 +38,7 @@ function clean(app, body, selfId, before) {
   if (RANKS.indexOf(rank) === -1) throw new BadRequestError("Pick a rank from the list.");
   const number = String(body.number || "").trim();
   if (!/^\d{4}$/.test(number)) throw new BadRequestError("The service number must be four digits, like 7567.");
-  const callsign = String(body.callsign || "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
+  const callsign = String(body.callsign || "").replace(/["“”]/g, "").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
   if (callsign.length < 2 || callsign.length > 40) throw new BadRequestError("The callsign must be 2 to 40 characters.");
   const platoon = String(body.platoon || "");
   if (PLATOONS.indexOf(platoon) === -1) throw new BadRequestError("Pick a platoon from the list.");
@@ -136,7 +136,9 @@ function register(app, body, auth) {
 
 const LABELS = { rank: "Rank", service_number: "Number", callsign: "Callsign", platoon: "Platoon", status: "Status", billet: "Billet", discord_id: "Discord", steam_id: "Steam", joined_at: "Joined" };
 
-function update(app, id, body, auth) {
+// keep: the slot they're staying in, if any. Its name is their billet, and
+// their unit can't be changed away from it.
+function update(app, id, body, auth, keep) {
   if (!canRecruit(auth)) throw new ForbiddenError("Recruitment access needed.");
   const audit = require(`${__hooks}/lib/audit.js`);
   const pts = require(`${__hooks}/lib/points.js`);
@@ -148,8 +150,17 @@ function update(app, id, body, auth) {
     const before = {};
     Object.keys(LABELS).forEach((f) => { before[f] = m.getString(f); });
     apply(m, v);
+    const holdsSlot = SLOTLESS.indexOf(v.status) === -1;
+    if (keep && holdsSlot) {
+      const { unit } = slotLabel(tx, keep);
+      const home = slotPlatoon(unit);
+      if (home && v.platoon !== home && v.platoon !== before.platoon) {
+        throw new BadRequestError(`They're in a slot in ${unit.getString("name")}. To change their unit, pick a slot in the new unit or No slot.`);
+      }
+      m.set("billet", slotBillet(keep));
+    }
     // reserves and discharged troopers don't hold a slot
-    if (["active_reserve", "inactive_reserve", "discharged"].indexOf(v.status) !== -1) {
+    if (!holdsSlot) {
       tx.findRecordsByFilter("orbat_slots", "member = {:m}", "", 1, 0, { m: m.id }).forEach((sl) => {
         sl.set("member", "");
         tx.save(sl);
@@ -165,6 +176,8 @@ function update(app, id, body, auth) {
   });
   return out;
 }
+
+const SLOTLESS = ["active_reserve", "inactive_reserve", "discharged"];
 
 function canPlace(auth) {
   return !!auth && (auth.getBool("is_full") || auth.getBool("can_transfers") || auth.getBool("can_recruitment"));
@@ -182,6 +195,12 @@ function slotLabel(app, slot) {
   const sec = app.findRecordById("orbat_sections", slot.getString("section"));
   const unit = app.findRecordById("orbat_units", sec.getString("unit"));
   return { text: `${unit.getString("name")} · ${sec.getString("name")} · ${slotBillet(slot)}`, unit };
+}
+
+// The platoon a slot in this unit gives its trooper: a line platoon, a command
+// element, Air Wing or Navy. Ranger slots leave their platoon alone ("").
+function slotPlatoon(unit) {
+  return ["line", "special", "command"].indexOf(unit.getString("kind")) !== -1 ? unit.getString("platoon") : "";
 }
 
 // Put a trooper in a slot (moving them out of any other), or empty the slot.
@@ -222,10 +241,8 @@ function assignSlot(app, slotId, memberId, auth) {
     slot.set("member", m.id);
     tx.save(slot);
     m.set("billet", slotBillet(slot));
-    // a slot in a line platoon, a command element, Air Wing or Navy makes that their platoon
-    const unitPlatoon = here.unit.getString("platoon");
-    const kind = here.unit.getString("kind");
-    if (unitPlatoon && (kind === "line" || kind === "special" || kind === "command")) m.set("platoon", unitPlatoon);
+    const unitPlatoon = slotPlatoon(here.unit);
+    if (unitPlatoon) m.set("platoon", unitPlatoon);
     if (m.getString("status") === "active_reserve" || m.getString("status") === "inactive_reserve") m.set("status", "active");
     tx.save(m);
     audit.write(tx, Object.assign({
@@ -272,4 +289,4 @@ function statusLabel(s) {
   return { recruit: "Recruit", active: "Active", active_reserve: "Active reserve", inactive_reserve: "Inactive reserve", discharged: "Discharged" }[s] || s;
 }
 
-module.exports = { clashes, transfer, canTransfer, slotBillet, RANKS, PLATOONS, STATUSES, canRecruit, canPlace, assignSlot, register, update, statusLabel };
+module.exports = { clashes, transfer, canTransfer, slotBillet, RANKS, PLATOONS, STATUSES, SLOTLESS, canRecruit, canPlace, assignSlot, register, update, statusLabel };

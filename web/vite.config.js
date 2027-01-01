@@ -9,6 +9,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    proxy: { "/api": "http://127.0.0.1:8090", "/_": "http://127.0.0.1:8090" },
+    // xfwd passes on who is really asking, so the admin lock still works through
+    // the dev server. The dashboard isn't proxied: open http://127.0.0.1:8090/_/
+    proxy: { "/api": { target: "http://127.0.0.1:8090", xfwd: true } },
   },
 });

@@ -7,15 +7,15 @@ What works so far: the public ORBAT view, the staff login portal, and points tra
 - Only staff sign in: Unit Leader, Unit Administration and Quartermaster (or any role given a permission under Discord Access). Anyone else who tries is told the site is open to view without an account, and the attempt goes in the Security Log as `denied_not_staff`.
 - Username and password sign-in, with first-time setup through Discord.
 - Discord sign-in, only for members of the 41st Discord.
-- Access from Discord roles (Unit Leader = everything, Unit Administration = points, promotions, transfers and recruitment, Quartermaster = assets; only Unit Leader approves new asset types). Everyone else uses the public view.
+- Access from Discord roles (Unit Leader = everything, Unit Administration = points, promotions (the Members page), transfers and recruitment, Quartermaster = assets; only Unit Leader approves new asset types). Everyone else uses the public view.
 - If someone's IP address changes, their session ends and they must type their password. Discord sign-in can't skip this.
-- Security log of every sign-in, failed password, IP change and reset.
+- Security log of every sign-in, failed password, IP change and reset, open to Unit Leaders only. Entries are deleted after 90 days (set `ORBAT_SECURITY_LOG_DAYS` in `.env`; `0` keeps them forever), so IP addresses aren't kept longer than needed.
 - Unit Leader pages: Members (with password reset), Security Log, Discord Access (edit role mapping, sync now).
 - Roles re-sync from Discord every 2 minutes (needs Server Members Intent). Anyone who leaves the Discord loses access. An open page notices access changes within a minute: removed access applies at once (someone who loses every staff role is signed out and lands on the public view), new access shows a Reload prompt.
 
 ## One-time setup (Windows)
 
-1. **PocketBase**: `pocketbase.exe` (0.40.x) goes in the `pocketbase` folder. The website comes pre-built. Install [Node.js LTS](https://nodejs.org) for the 41st Ops bot (and for rebuilding the site).
+1. **PocketBase**: `pocketbase.exe` (0.40.x) goes in the `pocketbase` folder. Install [Node.js LTS](https://nodejs.org): it builds the website (`start-orbat.ps1` does that by itself the first time) and runs the 41st Ops bot.
 2. **Discord application** at <https://discord.com/developers/applications>:
    - New Application, named "41st Orbat".
    - **OAuth2**: copy the Client ID and Client Secret. Under Redirects add `http://127.0.0.1:8090/api/oauth2-redirect`, and later your ngrok address with the same ending, for example `https://abcd.ngrok-free.app/api/oauth2-redirect`.
@@ -34,12 +34,14 @@ What works so far: the public ORBAT view, the staff login portal, and points tra
 - **Date of Completion must be a Discord timestamp**, like `<t:1761346800:D>` (everyone sees it in their own date format, so UK and US members can't swap day and month). `today` and `yesterday` also work. Anything typed, like `03/07/2026`, is held: the bot replies with how to fix it, and an admin has to confirm or change the date before approving.
 - The bot reacts 📝 and the log appears under **Approvals** on the site, with everyone filled in. If the number and name point at different people, or a name fits more than one person, or nobody matches, it's flagged so you can pick the right member or add them to the roster.
 - Approve it and each ticked person gets **1 point**; the bot swaps 📝 for ✅. Deny it and nobody gets points; the bot adds ❌.
-- Editing the Discord post while it's still pending updates the site. Deleting it removes it. Once reviewed, it's locked.
+- Editing the Discord post while it's still pending updates the site. Changes staff made by hand (a picked member, a role, a tick, someone added or removed, a corrected title or date) are kept, with a note to check them. Deleting it removes it. Once reviewed, it's locked.
 - **Correcting a reviewed log (Unit Leader only by default):** open it under HISTORY. **EDIT** puts it back in the queue to change and review again; its points come off until it's approved again. **RETRACT** (with a reason) takes back any points it gave, but the log stays on record as *retracted* with its full history. Nothing is ever deleted. A pending log can also be retracted from the queue, which drops it without a Discord denial thread. This is the **Edit & retract logs** permission in Discord access; only the Unit Leader role has it to start with.
 - **+ LOG EVENT** on Approvals records an Operation (or any event) by hand until the Arma 3 watcher is built.
 - **Points** shows everyone's total and this week's points; click a name for their history. Admins can add manual adjustments (for example a recruitment bounty) with a reason.
 - People mentioned in a log who aren't on the roster yet are added automatically and marked NEW.
 - The bot also reports role changes the moment they happen, so site access updates instantly. The 2-minute sync stays as a backup.
+
+The bot's reaction follows the log: 📝 while it waits (also after a reopen), ✅ approved, ❌ denied, none once it's retracted or withdrawn. If the bot was offline, it catches up when it comes back, including edits and deletions of pending logs. If it stops by itself, its window starts it again after 10 seconds.
 
 **Bot setup:** install [Node.js LTS](https://nodejs.org). `start-orbat.ps1` creates the shared `ORBAT_BOT_SECRET` in `.env`, installs the bot the first time, and opens it in its own window. The bot needs Server Members Intent and Message Content Intent turned on, and View Channel, Read Message History, Send Messages, Send Messages in Threads, Create Private Threads and Add Reactions in the log channel, plus View Channel and Send Messages in the audit channel (invite permission integer 343597452352). Use `.\start-orbat.ps1 -NoBot` to run the site without it.
 
@@ -110,7 +112,10 @@ Start with `.\start-orbat.ps1 -Lan`. It prints an address like `http://192.168.1
 ## Security
 
 - Visitors can only read. Every change goes through the site's own checks for the right permission, and is written to the Site Log or Security Log.
-- Accounts are only made by Discord sign-in, nobody can give themselves permissions, and staff sign-in re-checks Discord roles. Password sign-in is limited to 8 tries a minute.
+- Accounts are only made by Discord sign-in, nobody can give themselves permissions, and staff sign-in re-checks Discord roles. Password sign-in is limited to 8 tries a minute and 10 wrong passwords in 15 minutes from one connection, and to 60 wrong passwords an hour for one username.
+- A visitor's IP address is only taken from `X-Forwarded-For` when a tunnel or web server on this PC (or one listed in `ORBAT_TRUSTED_PROXIES`) passes it on, so it can't be faked to get round the sign-in limit.
+- Logs and troopers can't be deleted, only retracted or discharged. Only the PocketBase superuser can delete them, from the dashboard.
+- Only the site's own scripts run and only its own pictures load, never another website's. Someone who isn't signed in can only send small messages (64 KB) and hold 10 live connections.
 - The PocketBase admin dashboard (`/_/`) has full control, so it only opens on this PC. From a phone or through ngrok it's refused. Give the superuser a long password used nowhere else.
 - Anyone who can use this PC can open `pocketbase\pb_data` (the database) and `.env` (the Discord secrets) directly. Keep the PC account locked, and never share those two.
 - Take backups from the admin dashboard: Settings > Backups (it can run on a schedule).
@@ -118,6 +123,18 @@ Start with `.\start-orbat.ps1 -Lan`. It prints an address like `http://192.168.1
 ## Sharing with ngrok
 
 `ngrok http 8090`, then add `<ngrok address>/api/oauth2-redirect` to the Discord OAuth2 redirects. The free ngrok address changes each time it restarts, so the redirect needs updating each time (a free static ngrok domain avoids this).
+
+## Hosting it on a server
+
+If a web server such as nginx or Caddy sits in front of PocketBase, it **must** pass on who the visitor is. Caddy does this by itself; nginx needs these lines next to `proxy_pass`:
+
+```
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+Without them every visitor looks like the server itself: the admin dashboard opens to everyone, and one person's wrong passwords lock everybody out. Check it by opening `/_/` from another device: it has to be refused. Block `/_/` in the web server as well, keep port 8090 closed to the outside, and always use HTTPS.
 
 ## Good to know
 

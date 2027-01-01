@@ -7,6 +7,7 @@ const EVENTS = {
   ip_changed: ["IP CHANGED · SESSION ENDED", "#ff8a80"],
   denied_password_required: ["DISCORD BLOCKED · PASSWORD NEEDED", "#ff8a80"],
   denied_not_in_server: ["DENIED · NOT IN DISCORD", "#ff8a80"],
+  denied_not_staff: ["DENIED · NOT STAFF", "#ff8a80"],
   credentials_set: ["CREDENTIALS SET", "#a8e6c0"],
   password_changed: ["PASSWORD CHANGED", "#a8e6c0"],
   password_reset_by_admin: ["PASSWORD RESET BY ADMIN", "#ffd8a8"],

@@ -181,7 +181,7 @@ function remove(app, key, auth) {
 
 function historyList(app, key, auth) {
   needEdit(auth);
-  return app.findRecordsByFilter("codex_history", "key = {:k}", "-created", 0, HISTORY_KEEP, { k: String(key || "") }).map((h) => ({
+  return app.findRecordsByFilter("codex_history", "key = {:k}", "-created", HISTORY_KEEP, 0, { k: String(key || "") }).map((h) => ({
     id: h.id, label: h.getString("label"), savedBy: h.getString("saved_name"), at: h.getString("created"), note: h.getString("note"),
   }));
 }
@@ -191,7 +191,7 @@ function deletedList(app, auth) {
   needEdit(auth);
   const seen = {};
   const out = [];
-  app.findRecordsByFilter("codex_history", "id != ''", "-created", 0, 500).forEach((h) => {
+  app.findRecordsByFilter("codex_history", "id != ''", "-created", 500, 0).forEach((h) => {
     const k = h.getString("key");
     if (seen[k]) return;
     seen[k] = true;

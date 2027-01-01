@@ -52,7 +52,9 @@ if (-not $NoBot) {
       npm install --no-audit --no-fund
       Pop-Location
     }
-    Start-Process powershell -WorkingDirectory $botDir -ArgumentList "-NoExit", "-Command", "`$host.UI.RawUI.WindowTitle = '41st Ops bot'; node index.js"
+    # if the bot stops it starts again after 10 seconds, except when a setting needs fixing (exit code 2)
+    $botLoop = "`$host.UI.RawUI.WindowTitle = '41st Ops bot'; while (`$true) { node index.js; if (`$LASTEXITCODE -eq 0 -or `$LASTEXITCODE -eq 2) { break }; Write-Host 'The bot stopped. Starting it again in 10 seconds (close this window to stop it)...'; Start-Sleep -Seconds 10 }"
+    Start-Process powershell -WorkingDirectory $botDir -ArgumentList "-NoExit", "-Command", $botLoop
     Write-Host "41st Ops bot starting in a new window"
   }
 }
@@ -60,6 +62,9 @@ if (-not $NoBot) {
 $pb = Join-Path $root "pocketbase\pocketbase.exe"
 if (-not (Test-Path $pb)) { throw "Put pocketbase.exe (v0.40.x, Windows amd64) in the pocketbase folder first." }
 Set-Location (Join-Path $root "pocketbase")
+# How many requests the site's scripts can work on at once. The default (15) makes
+# pages wait when several people visit together.
+$pool = 60
 if ($Lan) {
   $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" } |
@@ -69,7 +74,7 @@ if ($Lan) {
   foreach ($ip in $ips) { Write-Host "  http://${ip}:8090" -ForegroundColor Green }
   Write-Host "If Windows asks about the firewall, allow PocketBase on Private networks."
   Write-Host ""
-  & $pb serve --http 0.0.0.0:8090
+  & $pb serve --http 0.0.0.0:8090 --hooksPool $pool
 } else {
-  & $pb serve --http 127.0.0.1:8090
+  & $pb serve --http 127.0.0.1:8090 --hooksPool $pool
 }
